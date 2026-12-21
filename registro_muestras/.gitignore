@@ -5,3 +5,5 @@ entrenamientos/
 entrada/
 *.pt
 !modelos/.gitkeep
+.venv/
+__pycache__/

@@ -34,33 +34,33 @@ así). Si no cuadra con lo que propone Gemini, lo marca en amarillo.
 
 ## Instalación (Windows, una sola vez)
 
-1. Instala **Python 3.12** desde <https://www.python.org/downloads/> (marca *Add Python to PATH*).
-2. Instala **SumatraPDF** (<https://www.sumatrapdfreader.org>, gratuito). Sirve para imprimir las
-   pegatinas a tamaño real y sin diálogos; sin él, Windows usa el lector de PDF que tengas y puede
-   escalar la página, con lo que el texto no cuadra en las pegatinas.
-3. Copia esta carpeta `registro_muestras` al ordenador, abre una terminal dentro y ejecuta:
+1. Descomprime la carpeta `registro_muestras` donde quieras (por ejemplo, en Documentos).
+2. Doble clic en **`INSTALAR.bat`**. Hace todo solo: instala Python si no está, las librerías,
+   el modelo de YOLO y SumatraPDF (para imprimir las pegatinas a tamaño real). También te pide
+   la clave de Gemini (abre la página de Google para sacarla gratis) y crea el acceso directo
+   **"Registro de muestras"** en el escritorio. La primera vez tarda entre 5 y 10 minutos.
+3. A partir de ahí, se abre desde el acceso directo del escritorio (o `ABRIR.bat`).
 
-   ```bash
-   python -m venv .venv
-   ```
+Si Windows muestra "Windows protegió su PC", pulsa *Más información* → *Ejecutar de todas formas*
+(pasa con cualquier `.bat` descargado de internet).
 
-   ```bash
-   .venv\Scripts\activate
-   ```
+<details><summary>Instalación manual (macOS, Linux o si el .bat falla)</summary>
 
-   ```bash
-   pip install -r requirements.txt
-   ```
+```bash
+python -m venv .venv
+```
 
-4. Saca una clave de Gemini en <https://aistudio.google.com/apikey>, copia `.env.example` como
-   `.env` y pégala: `GEMINI_API_KEY=tu_clave`.
-5. Arranca:
+```bash
+.venv\Scripts\activate
+```
 
-   ```bash
-   python escanear.py
-   ```
+```bash
+pip install -r requirements.txt
+```
 
-   La primera vez descarga el modelo de YOLO (unos 6 MB).
+Crea un archivo `.env` con `GEMINI_API_KEY=tu_clave` y arranca con `python escanear.py`.
+En macOS/Linux, activa con `source .venv/bin/activate`.
+</details>
 
 ## Uso diario
 
