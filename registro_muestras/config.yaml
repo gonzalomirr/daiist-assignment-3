@@ -1,0 +1,88 @@
+# Configuración del registro de muestras.
+# Cambia estos valores sin tocar el código.
+
+# --- Cámara / escáner ---------------------------------------------------------
+camara:
+  indice: 0            # 0 = primera cámara del ordenador; prueba 1, 2... si tienes varias
+  ancho: 1920          # resolución pedida a la cámara (si no la admite, usa la suya)
+  alto: 1080
+
+# --- Detección con YOLO ---------------------------------------------------------
+deteccion:
+  # Modelo propio entrenado con entrenar.py (recomendado). Si no existe el archivo,
+  # se usa el modelo genérico de YOLO, que reconoce "botellas" (clase 39 de COCO).
+  modelo: modelos/etiquetas.pt
+  modelo_generico: yolo11n.pt
+  clases_genericas: [39]   # 39 = bottle. Con el modelo propio se ignora.
+  confianza: 0.45
+  # Captura automática: la muestra debe estar quieta y nítida este nº de fotogramas.
+  fotogramas_estables: 12
+  nitidez_minima: 60       # varianza del Laplaciano; súbelo si captura fotos movidas
+  margen_recorte: 0.08     # margen extra alrededor de la caja detectada (8 %)
+
+# --- Lectura del texto de la etiqueta -------------------------------------------
+lectura:
+  # "gemini": modelo de visión de Google (lee bien letra a mano; necesita internet
+  #           y la variable GEMINI_API_KEY).
+  # "ocr":    EasyOCR en local (sin internet; peor con letra manuscrita).
+  motor: gemini
+  modelo_gemini: gemini-3.5-flash-lite
+  # Si el modelo principal está saturado (error 503), se prueban estos en orden.
+  modelos_reserva: [gemini-3.5-flash]
+  idiomas_ocr: [es]
+
+# --- Campos que se registran ------------------------------------------------------
+# "nombre" es la columna en la base de datos; "etiqueta" lo que se ve en pantalla;
+# "ayuda" se le da al lector para que sepa qué buscar; "patron" (opcional) es una
+# expresión regular para el modo OCR (el primer grupo es el valor).
+campos:
+  - nombre: almazara
+    etiqueta: Almazara
+    obligatorio: true
+    ayuda: Nombre de la almazara o cooperativa que envía la muestra.
+    patron: '\b(?:almazara|cooperativa|coop|alm)\b\.?\s*[:\-]?\s*(.*)'
+  - nombre: deposito
+    etiqueta: Depósito
+    obligatorio: true
+    ayuda: Número o código del depósito del que se tomó la muestra (p. ej. "D-12", "7").
+    patron: '\b(?:dep[oó]sito|dep|tanque|tolva)\b\.?\s*(?:n[ºo°.]?\s*)?[:\-]?\s*([A-Za-z0-9\-/ ]*)'
+  - nombre: referencia
+    etiqueta: Nº referencia
+    obligatorio: true
+    ayuda: Número de referencia, lote o código de la muestra.
+    patron: '(?:\b(?:referencia|ref|lote|c[oó]digo)\b|n[ºo°]\s*muestra)\.?\s*(?:n[ºo°.]?\s*)?[:\-]?\s*([A-Za-z0-9\-/\.]*)'
+  - nombre: fecha_muestra
+    etiqueta: Fecha muestra
+    obligatorio: false
+    ayuda: Fecha escrita en la etiqueta, en formato DD/MM/AAAA.
+    patron: '(\d{1,2}[/\-\.]\d{1,2}[/\-\.]\d{2,4})'
+  - nombre: producto
+    etiqueta: Producto / variedad
+    obligatorio: false
+    ayuda: Tipo de producto o variedad (aceite, aceituna, picual, hojiblanca...).
+    patron: '\b(?:variedad|producto|tipo)\b\s*[:\-]?\s*(.*)'
+  - nombre: observaciones
+    etiqueta: Observaciones
+    obligatorio: false
+    ayuda: Cualquier otro texto relevante de la etiqueta que no encaje en los campos anteriores.
+
+# --- Almacenamiento ----------------------------------------------------------------
+almacen:
+  carpeta: datos                # aquí se guardan la base de datos, las fotos y las etiquetas
+  prefijo_codigo: M             # código interno: M-2026-00001
+  avisar_duplicados: true       # avisa si ya existe una muestra con la misma referencia y almazara
+
+# --- Etiquetas -----------------------------------------------------------------------
+etiqueta:
+  ancho_mm: 62
+  alto_mm: 40
+  # Campos que aparecen impresos (en este orden). El código interno va siempre con código de barras.
+  campos: [almazara, deposito, referencia, fecha_muestra]
+  # "pdf": genera un PDF y lo manda a la impresora predeterminada del sistema.
+  # "zpl": envía la etiqueta en lenguaje ZPL a una impresora Zebra por red.
+  formato: pdf
+  imprimir_automaticamente: true
+  impresora: ""                  # vacío = impresora predeterminada (solo PDF)
+  zpl_ip: 192.168.1.50
+  zpl_puerto: 9100
+  zpl_dpmm: 8                    # 8 = 203 ppp, 12 = 300 ppp

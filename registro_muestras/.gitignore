@@ -1,0 +1,7 @@
+.env
+datos/
+dataset/
+entrenamientos/
+entrada/
+*.pt
+!modelos/.gitkeep

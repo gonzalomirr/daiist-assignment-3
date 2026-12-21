@@ -1,0 +1,10 @@
+ultralytics>=8.3
+opencv-python>=4.9
+pillow>=10.0
+numpy>=1.26
+pyyaml>=6.0
+google-genai>=1.50
+reportlab>=4.0
+openpyxl>=3.1
+# Opcional, solo si usas lectura.motor: ocr (sin internet):
+# easyocr>=1.7
