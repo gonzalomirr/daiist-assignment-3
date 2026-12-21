@@ -17,12 +17,15 @@ EXTRA = ["foto", "etiqueta", "corregido", "lectura_original"]
 
 
 class Almacen:
-    def __init__(self, carpeta: str | Path, campos: list[Campo], prefijo: str = "M"):
+    def __init__(self, carpeta: str | Path, campos: list[Campo], formato_codigo: str = "{aa}-{n:04d}",
+                 numero_inicial: int = 1):
         self.carpeta = Path(carpeta)
         (self.carpeta / "fotos").mkdir(parents=True, exist_ok=True)
         (self.carpeta / "etiquetas").mkdir(parents=True, exist_ok=True)
         self.campos = campos
-        self.prefijo = prefijo
+        self.formato_codigo = formato_codigo
+        self.numero_inicial = int(numero_inicial)
+        formato_codigo.format(aa="26", aaaa="2026", n=1)  # falla pronto si el formato está mal
         self.bd = sqlite3.connect(self.carpeta / "muestras.db", check_same_thread=False)
         self.bd.row_factory = sqlite3.Row
         self._preparar()
@@ -36,9 +39,14 @@ class Almacen:
                    registrado TEXT NOT NULL,
                    foto TEXT, etiqueta TEXT,
                    corregido INTEGER DEFAULT 0,
-                   lectura_original TEXT)"""
+                   lectura_original TEXT,
+                   anio INTEGER, numero INTEGER)"""
         )
+        self.bd.execute("CREATE TABLE IF NOT EXISTS ajustes (clave TEXT PRIMARY KEY, valor TEXT)")
         existentes = {r["name"] for r in self.bd.execute("PRAGMA table_info(muestras)")}
+        for extra in ("anio", "numero"):
+            if extra not in existentes:
+                self.bd.execute(f"ALTER TABLE muestras ADD COLUMN {extra} INTEGER")
         for c in self.campos:  # si se añade un campo en config.yaml, se crea la columna
             if c.nombre not in existentes:
                 self.bd.execute(f'ALTER TABLE muestras ADD COLUMN "{c.nombre}" TEXT')
@@ -49,13 +57,20 @@ class Almacen:
         return [*FIJAS, *(c.nombre for c in self.campos), *EXTRA]
 
     # ------------------------------------------------------------------ escritura
-    def _siguiente_codigo(self, ahora: datetime) -> str:
-        base = f"{self.prefijo}-{ahora.year}-"
-        fila = self.bd.execute(
-            "SELECT codigo FROM muestras WHERE codigo LIKE ? ORDER BY codigo DESC LIMIT 1", (base + "%",)
-        ).fetchone()
-        n = int(fila["codigo"].rsplit("-", 1)[1]) + 1 if fila else 1
-        return f"{base}{n:05d}"
+    def _siguiente_codigo(self, ahora: datetime) -> tuple[str, int]:
+        ultimo = self.bd.execute("SELECT MAX(numero) FROM muestras WHERE anio = ?", (ahora.year,)).fetchone()[0]
+        n = max(self.numero_inicial, (ultimo or 0) + 1)
+        codigo = self.formato_codigo.format(aa=f"{ahora.year % 100:02d}", aaaa=ahora.year, n=n)
+        return codigo, n
+
+    # ------------------------------------------------------------------ ajustes
+    def ajuste(self, clave: str, defecto: str = "") -> str:
+        fila = self.bd.execute("SELECT valor FROM ajustes WHERE clave = ?", (clave,)).fetchone()
+        return fila["valor"] if fila else defecto
+
+    def poner_ajuste(self, clave: str, valor) -> None:
+        with self.bd:
+            self.bd.execute("INSERT OR REPLACE INTO ajustes (clave, valor) VALUES (?, ?)", (clave, str(valor)))
 
     def buscar_duplicado(self, valores: dict[str, str]) -> sqlite3.Row | None:
         claves = [n for n in ("almazara", "referencia") if any(c.nombre == n for c in self.campos)]
@@ -71,7 +86,7 @@ class Almacen:
                   lectura_original: dict[str, str] | None = None) -> dict:
         ahora = datetime.now()
         with self.bd:  # transacción: el código no se repite aunque haya dos registros seguidos
-            codigo = self._siguiente_codigo(ahora)
+            codigo, numero = self._siguiente_codigo(ahora)
             ruta_foto = None
             if foto is not None:
                 ruta_foto = self.carpeta / "fotos" / f"{codigo}.jpg"
@@ -79,11 +94,12 @@ class Almacen:
             corregido = int(lectura_original is not None and any(
                 (valores.get(c.nombre) or "") != (lectura_original.get(c.nombre) or "") for c in self.campos))
             nombres = [c.nombre for c in self.campos]
-            cols = ["codigo", "registrado", *nombres, "foto", "corregido", "lectura_original"]
+            cols = ["codigo", "registrado", *nombres, "foto", "corregido", "lectura_original", "anio", "numero"]
             vals = [codigo, ahora.isoformat(timespec="seconds"),
                     *((valores.get(n) or "").strip() for n in nombres),
                     str(ruta_foto.relative_to(self.carpeta)) if ruta_foto else None,
-                    corregido, json.dumps(lectura_original, ensure_ascii=False) if lectura_original else None]
+                    corregido, json.dumps(lectura_original, ensure_ascii=False) if lectura_original else None,
+                    ahora.year, numero]
             marcas = ", ".join("?" for _ in cols)
             lista = ", ".join(f'"{c}"' for c in cols)
             self.bd.execute(f"INSERT INTO muestras ({lista}) VALUES ({marcas})", vals)
@@ -107,7 +123,7 @@ class Almacen:
 
     # ------------------------------------------------------------------ exportación
     def _cabeceras(self) -> list[tuple[str, str]]:
-        nombres = {"codigo": "Código", "registrado": "Fecha registro", "foto": "Foto",
+        nombres = {"codigo": "Ref. interna", "registrado": "Fecha registro", "foto": "Foto",
                    "etiqueta": "Etiqueta", "corregido": "Corregido a mano"}
         nombres.update({c.nombre: c.etiqueta for c in self.campos})
         orden = ["codigo", "registrado", *(c.nombre for c in self.campos), "corregido", "foto"]

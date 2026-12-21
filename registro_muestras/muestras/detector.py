@@ -31,6 +31,13 @@ def iou(a: Caja, b: Caja) -> float:
     return inter / union if union else 0.0
 
 
+def puntuacion(c: Caja, ancho: int, alto: int) -> float:
+    """Prefiere la botella grande, segura y centrada (la de primer plano) a las del fondo."""
+    cx, cy = (c.x1 + c.x2) / 2 / ancho, (c.y1 + c.y2) / 2 / alto
+    distancia = ((cx - 0.5) ** 2 + (cy - 0.5) ** 2) ** 0.5  # 0 = centro, ~0.7 = esquina
+    return c.area * c.confianza * max(0.05, 1 - 1.3 * distancia)
+
+
 def nitidez(imagen: np.ndarray) -> float:
     """Varianza del Laplaciano: valores bajos = foto movida o desenfocada."""
     gris = cv2.cvtColor(imagen, cv2.COLOR_BGR2GRAY) if imagen.ndim == 3 else imagen
@@ -78,7 +85,8 @@ class Detector:
         for xyxy, conf, cls in zip(res.boxes.xyxy.tolist(), res.boxes.conf.tolist(), res.boxes.cls.tolist()):
             x1, y1, x2, y2 = (int(v) for v in xyxy)
             cajas.append(Caja(x1, y1, x2, y2, float(conf), str(nombres[int(cls)])))
-        cajas.sort(key=lambda c: c.area * c.confianza, reverse=True)
+        h, w = imagen.shape[:2]
+        cajas.sort(key=lambda c: puntuacion(c, w, h), reverse=True)
         return cajas
 
 

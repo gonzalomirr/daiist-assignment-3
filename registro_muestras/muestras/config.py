@@ -15,28 +15,39 @@ POR_DEFECTO: dict = {
         "modelo": "modelos/etiquetas.pt",
         "modelo_generico": "yolo11n.pt",
         "clases_genericas": [39],
-        "confianza": 0.45,
+        "confianza": 0.35,
         "fotogramas_estables": 12,
         "nitidez_minima": 60,
-        "margen_recorte": 0.08,
+        "recortar": False,
+        "margen_recorte": 0.15,
     },
-    "lectura": {"motor": "gemini", "modelo_gemini": "gemini-3.5-flash-lite", "modelos_reserva": [], "idiomas_ocr": ["es"]},
+    "lectura": {"motor": "gemini", "modelo_gemini": "gemini-3.5-flash-lite", "modelos_reserva": [], "lecturas": 2,
+                "idiomas_ocr": ["es"]},
     "campos": [
         {"nombre": "almazara", "etiqueta": "Almazara", "obligatorio": True},
-        {"nombre": "deposito", "etiqueta": "Depósito", "obligatorio": True},
-        {"nombre": "referencia", "etiqueta": "Nº referencia", "obligatorio": True},
+        {"nombre": "deposito", "etiqueta": "Depósito", "avisar_vacio": True},
+        {"nombre": "toneladas", "etiqueta": "Toneladas", "avisar_vacio": True},
     ],
-    "almacen": {"carpeta": "datos", "prefijo_codigo": "M", "avisar_duplicados": True},
+    "almacen": {"carpeta": "datos", "formato_codigo": "{aa}-{n:04d}", "numero_inicial": 1,
+                "avisar_duplicados": True},
     "etiqueta": {
-        "ancho_mm": 62,
-        "alto_mm": 40,
-        "campos": ["almazara", "deposito", "referencia"],
-        "formato": "pdf",
+        "modo": "hoja",
         "imprimir_automaticamente": True,
         "impresora": "",
-        "zpl_ip": "192.168.1.50",
-        "zpl_puerto": 9100,
-        "zpl_dpmm": 8,
+        "sumatra": "",
+        "hoja": {
+            "columnas": 3, "filas": 6, "ancho_mm": 70, "alto_mm": 49.5,
+            "margen_izquierdo_mm": 0, "margen_superior_mm": 0, "ajuste_x_mm": 0, "ajuste_y_mm": 0,
+            "tamano_letra": 10,
+            "lineas": [
+                {"texto": "Ref.:", "dato": "codigo", "x": 26, "y": 18.5},
+                {"texto": "Depósito:", "dato": "deposito", "x": 26, "y": 25.0},
+                {"texto": "Toneladas:", "dato": "toneladas", "x": 26, "y": 38.0},
+                {"texto": "Fecha:", "dato": "fecha", "x": 26, "y": 44.5},
+            ],
+        },
+        "rollo": {"ancho_mm": 62, "alto_mm": 40, "campos": ["almazara", "deposito", "toneladas"]},
+        "zpl": {"ip": "192.168.1.50", "puerto": 9100, "dpmm": 8},
     },
 }
 
@@ -46,6 +57,7 @@ class Campo:
     nombre: str
     etiqueta: str
     obligatorio: bool = False
+    avisar_vacio: bool = False
     ayuda: str = ""
     patron: str | None = None
 

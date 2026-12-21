@@ -5,6 +5,7 @@ import json
 import os
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 import cv2
@@ -18,10 +19,11 @@ class Lectura:
     valores: dict[str, str]
     dudosos: list[str] = field(default_factory=list)   # campos que conviene revisar
     texto: str = ""                                     # texto leído en bruto
+    cantidad_leida: str = ""                            # cantidad tal como aparece ("189.000 kg")
     error: str = ""
 
 
-def _a_jpeg(imagen: np.ndarray, lado_max: int = 1600) -> bytes:
+def _a_jpeg(imagen: np.ndarray, lado_max: int = 2000) -> bytes:
     h, w = imagen.shape[:2]
     escala = lado_max / max(h, w)
     if escala < 1:
@@ -32,53 +34,155 @@ def _a_jpeg(imagen: np.ndarray, lado_max: int = 1600) -> bytes:
     return buf.tobytes()
 
 
-def normalizar_fecha(texto: str) -> str:
-    m = re.search(r"(\d{1,2})\s*[/\-\.]\s*(\d{1,2})\s*[/\-\.]\s*(\d{2,4})", texto or "")
+# ---------------------------------------------------------------------------- cantidades
+
+_KG = re.compile(r"k\s*g|kilo", re.IGNORECASE)
+_TN = re.compile(r"\b(t|tn|tns|tm|ton|tons|tonelada|toneladas)\b\.?", re.IGNORECASE)
+_CISTERNA = re.compile(r"cisterna", re.IGNORECASE)
+
+
+def _numero(texto: str) -> float | None:
+    """Número escrito a la española o a la inglesa: '189.000', '50600.00', '50.600', '28,5'."""
+    m = re.search(r"\d[\d.,]*", texto)
     if not m:
-        return (texto or "").strip()
-    d, mes, a = m.groups()
-    if len(a) == 2:
-        a = "20" + a
-    return f"{int(d):02d}/{int(mes):02d}/{a}"
+        return None
+    s = m.group(0).rstrip(".,")
+    if "." in s and "," in s:  # el último separador es el decimal
+        dec = "," if s.rfind(",") > s.rfind(".") else "."
+        mil = "." if dec == "," else ","
+        s = s.replace(mil, "").replace(dec, ".")
+    elif "." in s or "," in s:
+        sep = "." if "." in s else ","
+        if re.fullmatch(rf"\d{{1,3}}(\{sep}\d{{3}})+", s):  # 189.000 / 50.600 -> miles
+            s = s.replace(sep, "")
+        else:                                              # 50600.00 / 28,5 -> decimales
+            s = s.replace(sep, ".")
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def _formato_es(x: float) -> str:
+    texto = f"{x:.3f}".rstrip("0").rstrip(".")
+    return texto.replace(".", ",")
+
+
+def a_toneladas(texto: str | None) -> str | None:
+    """Convierte la cantidad leída a toneladas (texto con coma decimal).
+
+    '189.000 kg' -> '189'; '50600.00 kilos' -> '50,6'; '28 TN' -> '28';
+    '2 cisternas' -> '2 cisternas'. Sin unidad: >= 1000 se toma como kg.
+    Devuelve None si no hay número.
+    """
+    if not texto:
+        return None
+    n = _numero(texto)
+    if n is None:
+        return None
+    if _CISTERNA.search(texto):
+        return f"{_formato_es(n)} cisterna" + ("" if n == 1 else "s")
+    if _KG.search(texto):
+        return _formato_es(n / 1000)
+    if _TN.search(texto):
+        return _formato_es(n)
+    return _formato_es(n / 1000 if n >= 1000 else n)
+
+
+_PREFIJOS = {
+    "deposito": r"dep[oó]sito|dep|tanque|n[uú]mero|n[ºo°]",
+    "referencia": r"referencia|ref|lote|n[uú]mero|n[ºo°]",
+    "variedad": r"variedad|var",
+}
+
+
+def _sin_encabezado(nombre: str, valor: str) -> str:
+    """Quita la palabra del encabezado que a veces se cuela: 'Depósito nº 10' -> '10'."""
+    patron = _PREFIJOS.get(nombre)
+    if not patron:
+        return valor
+    rx = re.compile(rf"^(?:{patron})(?![A-Za-z0-9])\.?\s*[:.\-]?\s*", re.IGNORECASE)
+    anterior = None
+    while anterior != valor:
+        anterior, valor = valor, rx.sub("", valor, count=1)
+    return valor or anterior
 
 
 def _limpiar(campos: list[Campo], valores: dict) -> dict[str, str]:
     out = {}
     for c in campos:
         v = valores.get(c.nombre)
-        v = "" if v is None else str(v).strip()
-        if v and c.nombre.startswith("fecha"):
-            v = normalizar_fecha(v)
-        out[c.nombre] = v
+        v = "" if v is None else " ".join(str(v).split())
+        out[c.nombre] = _sin_encabezado(c.nombre, v)
     return out
+
+
+def _ajustar_toneladas(lectura: Lectura, nombres: set[str]) -> None:
+    """La conversión a toneladas la hace el código, no el modelo; si no cuadran, se marca."""
+    if "toneladas" not in nombres or not lectura.cantidad_leida:
+        return
+    calculado = a_toneladas(lectura.cantidad_leida)
+    if calculado is None:
+        return
+    propuesto = lectura.valores.get("toneladas", "")
+    n_prop, n_calc = _numero(propuesto), _numero(calculado)
+    no_cuadra = propuesto and (n_prop is None or n_calc is None or abs(n_prop - n_calc) > 0.01)
+    if no_cuadra and "toneladas" not in lectura.dudosos:
+        lectura.dudosos.append("toneladas")
+    elif not no_cuadra and "toneladas" in lectura.dudosos and _sin_ambiguedad(lectura.cantidad_leida):
+        lectura.dudosos.remove("toneladas")  # el modelo dudaba de la conversión, no de la lectura
+    lectura.valores["toneladas"] = calculado
+
+
+def _sin_ambiguedad(cantidad: str) -> bool:
+    """Hay unidad explícita (o el número es tan grande que solo pueden ser kg)."""
+    n = _numero(cantidad)
+    return bool(_KG.search(cantidad) or _TN.search(cantidad) or _CISTERNA.search(cantidad)
+                or (n is not None and n >= 10000))
 
 
 # ---------------------------------------------------------------------------- Gemini
 
 def esquema_json(campos: list[Campo]) -> dict:
     props = {c.nombre: {"type": ["string", "null"], "description": c.ayuda or c.etiqueta} for c in campos}
+    props["cantidad_leida"] = {
+        "type": ["string", "null"],
+        "description": "La cantidad exactamente como aparece, con su unidad (p. ej. '189.000 kg', '28 TN').",
+    }
     props["dudosos"] = {
         "type": "array",
         "items": {"type": "string", "enum": [c.nombre for c in campos]},
         "description": "Campos cuyo valor no se lee con claridad o se ha deducido.",
     }
-    props["texto_completo"] = {"type": "string", "description": "Todo el texto visible, línea a línea."}
-    return {"type": "object", "properties": props, "required": [*(c.nombre for c in campos), "dudosos", "texto_completo"]}
+    props["texto_completo"] = {"type": "string", "description": "Todo el texto de la botella principal."}
+    requeridos = [*(c.nombre for c in campos), "cantidad_leida", "dudosos", "texto_completo"]
+    return {"type": "object", "properties": props, "required": requeridos}
 
 
-def instrucciones(campos: list[Campo]) -> str:
+def instrucciones(campos: list[Campo], n_fotos: int = 1) -> str:
     lineas = "\n".join(f"- {c.nombre}: {c.ayuda or c.etiqueta}" for c in campos)
+    fotos = ("Te paso una foto de una botella de muestra." if n_fotos == 1 else
+             f"Te paso {n_fotos} fotos de LA MISMA botella desde distintos lados: la etiqueta da la "
+             "vuelta a la botella y cada foto muestra una parte. Combínalas.")
     return (
-        "Eres el auxiliar de registro de un laboratorio que recibe muestras de aceite y aceituna "
-        "de almazaras. La foto muestra la etiqueta (impresa o escrita a mano) de una muestra.\n"
-        "Extrae estos campos:\n"
-        f"{lineas}\n\n"
+        "Eres el auxiliar de registro de un corredor de aceite de oliva. Llegan muestras de aceite de "
+        "distintas almazaras en botellas. La información puede venir en una etiqueta impresa, en una "
+        "etiqueta impresa rellenada a mano, o escrita con rotulador directamente en el cristal "
+        "(a menudo en vertical o girada).\n"
+        f"{fotos}\n"
+        "Lee SOLO la botella principal (la de primer plano, más grande y centrada). Ignora las botellas "
+        "del fondo aunque tengan texto.\n\n"
+        f"Campos:\n{lineas}\n\n"
         "Reglas:\n"
         "- Copia el texto tal como aparece; no corrijas nombres ni inventes datos.\n"
-        "- Si un campo no aparece en la etiqueta, devuelve null.\n"
-        "- Si una letra o número es ambiguo (1/7, 0/O, 5/S...), elige lo más probable y pon el "
-        "campo en 'dudosos'.\n"
-        "- Fechas en formato DD/MM/AAAA."
+        "- Si un campo no aparece, devuelve null. Es normal que falten la referencia o la variedad.\n"
+        "- En etiquetas tipo formulario, el valor a mano puede estar desplazado respecto a su "
+        "encabezado: usa el sentido común (un depósito suele ser un número corto o un código como "
+        "'B1-59'; una cantidad en kg suele tener miles; una referencia o lote suele ser un número "
+        "largo o un código con letras).\n"
+        "- Ignora direcciones, teléfonos, correos, registros sanitarios y códigos QR.\n"
+        "- Si una letra o número es ambiguo (1/7, 0/O, 5/S, 6/G...), elige lo más probable y pon el "
+        "campo en 'dudosos'. Pon también en 'dudosos' cualquier campo deducido y no leído."
     )
 
 
@@ -92,6 +196,7 @@ class LectorGemini:
     def __init__(self, cfg: dict, cliente=None):
         self.campos: list[Campo] = cfg["campos"]
         self.modelos = [cfg["lectura"]["modelo_gemini"], *cfg["lectura"].get("modelos_reserva", [])]
+        self.lecturas = max(1, int(cfg["lectura"].get("lecturas", 2)))
         if cliente is None:
             from google import genai
 
@@ -104,13 +209,39 @@ class LectorGemini:
             cliente = genai.Client(api_key=clave)
         self.cliente = cliente
 
-    def leer(self, imagen: np.ndarray) -> Lectura:
+    def leer(self, imagenes: np.ndarray | list[np.ndarray]) -> Lectura:
+        """Lee las fotos. Con `lecturas` > 1 lee varias veces a la vez y marca como dudoso
+        todo campo en el que las lecturas no coinciden (letra ambigua)."""
         from google.genai import types
 
-        contenido = [types.Part.from_bytes(data=_a_jpeg(imagen), mime_type="image/jpeg"),
-                     instrucciones(self.campos)]
+        if isinstance(imagenes, np.ndarray):
+            imagenes = [imagenes]
+        contenido = [types.Part.from_bytes(data=_a_jpeg(im), mime_type="image/jpeg") for im in imagenes]
+        contenido.append(instrucciones(self.campos, len(imagenes)))
+        temperaturas = [0.0] + [1.0] * (self.lecturas - 1)  # las extra, con variación, para destapar dudas
+        with ThreadPoolExecutor(max_workers=len(temperaturas)) as pool:
+            futuros = [pool.submit(self._una_lectura, contenido, t) for t in temperaturas]
+            resultados, errores = [], []
+            for f in futuros:
+                try:
+                    resultados.append(f.result())
+                except Exception as e:  # noqa: BLE001
+                    errores.append(e)
+        if not resultados:
+            raise errores[0]
+        principal = resultados[0]
+        for otra in resultados[1:]:
+            for c in self.campos:
+                if _comparable(principal.valores[c.nombre]) != _comparable(otra.valores[c.nombre]) \
+                        and c.nombre not in principal.dudosos:
+                    principal.dudosos.append(c.nombre)
+        return principal
+
+    def _una_lectura(self, contenido: list, temperatura: float) -> Lectura:
+        from google.genai import types
+
         config = types.GenerateContentConfig(
-            temperature=0,
+            temperature=temperatura,
             response_mime_type="application/json",
             response_json_schema=esquema_json(self.campos),
         )
@@ -132,11 +263,22 @@ class LectorGemini:
         else:
             raise RuntimeError(f"Gemini no responde ahora mismo ({ultimo_error})")
         nombres = {c.nombre for c in self.campos}
-        return Lectura(
+        lectura = Lectura(
             valores=_limpiar(self.campos, datos),
             dudosos=[d for d in datos.get("dudosos") or [] if d in nombres],
             texto=datos.get("texto_completo") or "",
+            cantidad_leida=(datos.get("cantidad_leida") or "").strip(),
         )
+        _ajustar_toneladas(lectura, nombres)
+        return lectura
+
+
+def _comparable(valor: str) -> str:
+    """Para comparar lecturas: sin mayúsculas, tildes, espacios ni puntuación."""
+    import unicodedata
+
+    v = unicodedata.normalize("NFKD", valor or "").encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]", "", v)
 
 
 # ---------------------------------------------------------------------------- OCR local
@@ -145,7 +287,7 @@ def parsear_texto(lineas: list[str], campos: list[Campo]) -> Lectura:
     """Reparte las líneas de OCR entre los campos usando los patrones de config.yaml.
 
     Admite "Etiqueta: valor" en la misma línea o la etiqueta en una línea y el valor
-    en la siguiente. Las líneas sin usar van a 'observaciones' si existe ese campo.
+    en la siguiente.
     """
     lineas = [l.strip() for l in lineas if l and l.strip()]
     valores: dict[str, str] = {}
@@ -170,13 +312,15 @@ def parsear_texto(lineas: list[str], campos: list[Campo]) -> Lectura:
                 valores[c.nombre] = valor
                 break
     nombres = {c.nombre for c in campos}
-    if "observaciones" in nombres and "observaciones" not in valores:
-        resto = [l for i, l in enumerate(lineas) if i not in usadas and len(l) > 2]
-        if resto:
-            valores["observaciones"] = " | ".join(resto)
     limpios = _limpiar(campos, valores)
-    dudosos = [c.nombre for c in campos if c.obligatorio and not limpios[c.nombre]]
-    return Lectura(valores=limpios, dudosos=dudosos, texto="\n".join(lineas))
+    lectura = Lectura(valores=limpios, texto="\n".join(lineas))
+    if "toneladas" in nombres and limpios.get("toneladas"):
+        lectura.cantidad_leida = limpios["toneladas"]
+        lectura.valores["toneladas"] = ""  # el valor lo pone la conversión
+        _ajustar_toneladas(lectura, nombres)
+        lectura.valores["toneladas"] = lectura.valores["toneladas"] or lectura.cantidad_leida
+    lectura.dudosos += [c.nombre for c in campos if c.obligatorio and not lectura.valores[c.nombre]]
+    return lectura
 
 
 class LectorOCR:
@@ -186,8 +330,12 @@ class LectorOCR:
         self.campos: list[Campo] = cfg["campos"]
         self.lector = easyocr.Reader(cfg["lectura"]["idiomas_ocr"], gpu=False, verbose=False)
 
-    def leer(self, imagen: np.ndarray) -> Lectura:
-        lineas = self.lector.readtext(imagen, detail=0, paragraph=False)
+    def leer(self, imagenes: np.ndarray | list[np.ndarray]) -> Lectura:
+        if isinstance(imagenes, np.ndarray):
+            imagenes = [imagenes]
+        lineas: list[str] = []
+        for im in imagenes:
+            lineas += self.lector.readtext(im, detail=0, paragraph=False)
         return parsear_texto(lineas, self.campos)
 
 
