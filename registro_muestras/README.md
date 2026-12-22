@@ -44,7 +44,24 @@ así). Si no cuadra con lo que propone Gemini, lo marca en amarillo.
 Si Windows muestra "Windows protegió su PC", pulsa *Más información* → *Ejecutar de todas formas*
 (pasa con cualquier `.bat` descargado de internet).
 
-<details><summary>Instalación manual (macOS, Linux o si el .bat falla)</summary>
+## Instalación en Mac (una sola vez)
+
+1. Abre la app **Terminal**. Escribe `cd ` (con un espacio al final), arrastra la carpeta
+   `registro_muestras` a la ventana y pulsa Intro.
+2. Ejecuta:
+
+   ```bash
+   bash INSTALAR_MAC.command
+   ```
+
+   Instala Python y las librerías, te pide la clave de Gemini (abre la página de Google) y crea
+   **"Registro de muestras"** en el Escritorio. La primera vez tarda entre 5 y 10 minutos.
+3. Ábrelo con doble clic en **"Registro de muestras"** del Escritorio. La primera vez macOS
+   pregunta si dejas usar la cámara: pulsa **Permitir**. Si sale "desarrollador no identificado",
+   haz clic derecho → **Abrir**, o en Terminal ejecuta `bash ABRIR_MAC.command`.
+4. En los teclados de Mac, F5 es **fn + F5**; también puedes pulsar el botón en pantalla.
+
+<details><summary>Instalación manual (Linux o si el instalador falla)</summary>
 
 ```bash
 python -m venv .venv

@@ -78,6 +78,7 @@ class App:
         self.fotograma_dibujado: np.ndarray | None = None
         self.caja_principal: Caja | None = None
         self.pendientes: list[Path] = []
+        self.aviso_camara = ""
 
         d = cfg["deteccion"]
         self.estab = Estabilizador(int(d["fotogramas_estables"]), float(d["nitidez_minima"]))
@@ -234,20 +235,39 @@ class App:
         if self.carpeta_entrada:
             threading.Thread(target=self._vigilar_carpeta, daemon=True).start()
         else:
-            threading.Thread(target=self._bucle_camara, daemon=True).start()
+            # La cámara se abre aquí, en el hilo principal: en macOS el permiso de cámara
+            # solo se puede pedir desde él. Luego los fotogramas se leen en otro hilo.
+            cam = self._abrir_camara()
+            if cam is not None:
+                threading.Thread(target=self._bucle_camara, args=(cam,), daemon=True).start()
         self.root.after(30, self._tick)
         self.root.mainloop()
 
-    # ================================================================== hilos de trabajo
-    def _bucle_camara(self) -> None:
+    def _abrir_camara(self):
         c = self.cfg["camara"]
         idx = int(c["indice"])
-        cam = cv2.VideoCapture(idx, cv2.CAP_DSHOW) if platform.system() == "Windows" else cv2.VideoCapture(idx)
+        sistema = platform.system()
+        if sistema == "Windows":
+            cam = cv2.VideoCapture(idx, cv2.CAP_DSHOW)
+        elif sistema == "Darwin":
+            cam = cv2.VideoCapture(idx, cv2.CAP_AVFOUNDATION)
+        else:
+            cam = cv2.VideoCapture(idx)
         cam.set(cv2.CAP_PROP_FRAME_WIDTH, int(c["ancho"]))
         cam.set(cv2.CAP_PROP_FRAME_HEIGHT, int(c["alto"]))
-        if not cam.isOpened():
-            self.cola.put(("aviso", f"No se puede abrir la cámara {idx}. Revisa camara.indice en config.yaml."))
-            return
+        if cam.isOpened():
+            return cam
+        texto = f"No se puede abrir la cámara {idx}. Prueba otro número en camara.indice (config.yaml)."
+        if sistema == "Darwin":
+            texto = (f"No se puede abrir la cámara {idx}. Da permiso en Ajustes del Sistema > Privacidad y "
+                     "seguridad > Cámara (a Terminal o Visual Studio Code) y vuelve a abrir el programa.")
+        self.aviso_camara = texto
+        self._estado(texto, "red")
+        self.video.configure(text="Sin cámara: usa «Abrir imagen…»")
+        return None
+
+    # ================================================================== hilos de trabajo
+    def _bucle_camara(self, cam) -> None:
         fallos = 0
         while not self.parar.is_set():
             ok, frame = cam.read()
@@ -348,6 +368,8 @@ class App:
                 messagebox.showwarning("Avisos", "\n\n".join(avisos))
             if self.carpeta_entrada:
                 self._estado(f"Esperando imágenes en {self.carpeta_entrada}…", "#555")
+            elif self.aviso_camara:
+                self._estado(self.aviso_camara, "red")
         elif tipo == "aviso":
             self._estado(datos[0], "red")
         elif tipo == "capturar":
