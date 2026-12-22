@@ -42,7 +42,7 @@ def main() -> None:
 
     from muestras.interfaz import App
 
-    App(cfg, carpeta_entrada=args.carpeta.resolve() if args.carpeta else None).iniciar()
+    App(cfg, carpeta_entrada=args.carpeta.resolve() if args.carpeta else None, camara=args.camara).iniciar()
 
 
 if __name__ == "__main__":

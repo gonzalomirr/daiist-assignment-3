@@ -28,6 +28,7 @@ AMARILLO = "#fff4b3"
 ROJO = "#ffd0d0"
 BLANCO = "white"
 MAX_FOTOS = 4
+MAX_CAMARAS = 6
 
 
 def _a_tk(imagen: np.ndarray, ancho: int, alto: int) -> ImageTk.PhotoImage:
@@ -54,7 +55,8 @@ def abrir_carpeta(ruta: Path) -> None:
 
 
 class App:
-    def __init__(self, cfg: dict, carpeta_entrada: Path | None = None, lector=None, detector=None):
+    def __init__(self, cfg: dict, carpeta_entrada: Path | None = None, lector=None, detector=None,
+                 camara: int | None = None):
         self.cfg = cfg
         self.campos = cfg["campos"]
         self.carpeta_entrada = carpeta_entrada
@@ -67,6 +69,10 @@ class App:
         self.almacen = Almacen(ruta_relativa(a["carpeta"]), self.campos, a["formato_codigo"], a["numero_inicial"])
         self.modo_hoja = cfg["etiqueta"].get("modo", "hoja") == "hoja"
         self.total_hoja = etiquetas.total_pegatinas(cfg["etiqueta"]["hoja"])
+        # Cámara: la pedida al arrancar, si no la última usada, si no la de config.yaml
+        guardada = self.almacen.ajuste("camara", "")
+        self.indice_camara = camara if camara is not None else (
+            int(guardada) if guardada.isdigit() else int(cfg["camara"]["indice"]))
 
         # Estado de la muestra que se está revisando
         self.ocupado = False
@@ -79,6 +85,8 @@ class App:
         self.caja_principal: Caja | None = None
         self.pendientes: list[Path] = []
         self.aviso_camara = ""
+        self.parar_camara: threading.Event | None = None
+        self.hilo_camara: threading.Thread | None = None
 
         d = cfg["deteccion"]
         self.estab = Estabilizador(int(d["fotogramas_estables"]), float(d["nitidez_minima"]))
@@ -109,12 +117,17 @@ class App:
         # --- vídeo
         izq = ttk.Frame(principal)
         izq.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
-        self.video = tk.Label(izq, bg="#222", fg="white", text="Iniciando…", font=("Segoe UI", 14))
-        self.video.pack(fill="both", expand=True)
-        self.estado = ttk.Label(izq, text="", font=("Segoe UI", 12, "bold"), anchor="w")
-        self.estado.pack(fill="x", pady=(6, 0))
+        # Lo de abajo se empaqueta primero para que el vídeo no lo empuje fuera.
+        if not self.carpeta_entrada:
+            self.boton_camara = ttk.Button(izq, text=f"Cámara {self.indice_camara}  ·  Cambiar de cámara ▸",
+                                           command=self.cambiar_camara)
+            self.boton_camara.pack(side="bottom", anchor="w", pady=(4, 0))
         self.info = ttk.Label(izq, text="", foreground="#666", anchor="w")
-        self.info.pack(fill="x")
+        self.info.pack(side="bottom", fill="x")
+        self.estado = ttk.Label(izq, text="", font=("Segoe UI", 12, "bold"), anchor="w")
+        self.estado.pack(side="bottom", fill="x", pady=(6, 0))
+        self.video = tk.Label(izq, bg="#222", fg="white", text="Iniciando…", font=("Segoe UI", 14))
+        self.video.pack(side="top", fill="both", expand=True)
 
         # --- formulario
         der = ttk.LabelFrame(principal, text=" Datos de la muestra ", padding=10)
@@ -237,9 +250,7 @@ class App:
         else:
             # La cámara se abre aquí, en el hilo principal: en macOS el permiso de cámara
             # solo se puede pedir desde él. Luego los fotogramas se leen en otro hilo.
-            cam = self._abrir_camara()
-            if cam is not None:
-                threading.Thread(target=self._bucle_camara, args=(cam,), daemon=True).start()
+            self._iniciar_camara(self.indice_camara)
         self.root.after(30, self._tick)
         self.root.after(200, self._traer_al_frente)
         self.root.mainloop()
@@ -252,9 +263,43 @@ class App:
         self.root.focus_force()
         self.root.after(800, lambda: self.root.attributes("-topmost", False))
 
-    def _abrir_camara(self):
+    def _iniciar_camara(self, idx: int, avisar: bool = True) -> bool:
+        """Cierra la cámara actual (si hay) y abre la nº idx. Siempre en el hilo principal."""
+        if self.parar_camara is not None:
+            self.parar_camara.set()
+            if self.hilo_camara is not None:
+                self.hilo_camara.join(timeout=2)
+        cam = self._abrir_camara(idx, avisar)
+        if cam is None:
+            return False
+        self.indice_camara = idx
+        self.aviso_camara = ""
+        self.almacen.poner_ajuste("camara", idx)
+        self.parar_camara = threading.Event()
+        self.hilo_camara = threading.Thread(target=self._bucle_camara, args=(cam, self.parar_camara), daemon=True)
+        self.hilo_camara.start()
+        if hasattr(self, "boton_camara"):
+            self.boton_camara.configure(text=f"Cámara {idx}  ·  Cambiar de cámara ▸")
+        return True
+
+    def cambiar_camara(self) -> None:
+        """Prueba las siguientes cámaras (0-5) hasta encontrar otra que funcione."""
+        if self.carpeta_entrada:
+            return
+        self._estado("Buscando otra cámara…", "#0055aa")
+        self.root.update_idletasks()
+        actual = self.indice_camara
+        for paso in range(1, MAX_CAMARAS):
+            idx = (actual + paso) % MAX_CAMARAS
+            if self._iniciar_camara(idx, avisar=False):
+                self._estado(f"Usando la cámara {idx}. Si no es la que quieres, pulsa otra vez.", "green")
+                return
+        if not self._iniciar_camara(actual, avisar=False):
+            self.video.configure(text="Sin cámara: usa «Abrir imagen…»")
+        self._estado("No hay más cámaras. ¿Está el móvil conectado como cámara? (ver README)", "#b36b00")
+
+    def _abrir_camara(self, idx: int, avisar: bool = True):
         c = self.cfg["camara"]
-        idx = int(c["indice"])
         sistema = platform.system()
         if sistema == "Windows":
             cam = cv2.VideoCapture(idx, cv2.CAP_DSHOW)
@@ -265,8 +310,13 @@ class App:
         cam.set(cv2.CAP_PROP_FRAME_WIDTH, int(c["ancho"]))
         cam.set(cv2.CAP_PROP_FRAME_HEIGHT, int(c["alto"]))
         if cam.isOpened():
-            return cam
-        texto = f"No se puede abrir la cámara {idx}. Prueba otro número en camara.indice (config.yaml)."
+            ok, _ = cam.read()  # algunas "cámaras" se abren pero no dan imagen
+            if ok:
+                return cam
+        cam.release()
+        if not avisar:
+            return None
+        texto = f"No se puede abrir la cámara {idx}. Pulsa «Cambiar de cámara» para probar otra."
         if sistema == "Darwin":
             texto = (f"No se puede abrir la cámara {idx}. Da permiso en Ajustes del Sistema > Privacidad y "
                      "seguridad > Cámara (a Terminal o Visual Studio Code) y vuelve a abrir el programa.")
@@ -276,9 +326,9 @@ class App:
         return None
 
     # ================================================================== hilos de trabajo
-    def _bucle_camara(self, cam) -> None:
+    def _bucle_camara(self, cam, parar_esta: threading.Event) -> None:
         fallos = 0
-        while not self.parar.is_set():
+        while not self.parar.is_set() and not parar_esta.is_set():
             ok, frame = cam.read()
             if not ok:
                 fallos += 1

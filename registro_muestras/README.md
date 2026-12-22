@@ -60,6 +60,13 @@ Si Windows muestra "Windows protegió su PC", pulsa *Más información* → *Eje
    pregunta si dejas usar la cámara: pulsa **Permitir**. Si sale "desarrollador no identificado",
    haz clic derecho → **Abrir**, o en Terminal ejecuta `bash ABRIR_MAC.command`.
 4. En los teclados de Mac, F5 es **fn + F5**; también puedes pulsar el botón en pantalla.
+5. Para **actualizar** a la última versión: `bash ACTUALIZAR_MAC.command` (conserva la clave,
+   las muestras y la configuración de Python).
+
+**Usar el móvil como cámara:** con iPhone y Mac con la misma cuenta de Apple funciona la
+*Cámara de Continuidad* (en el iPhone: Ajustes → General → AirPlay y Continuidad). Con Android,
+instala Camo o Iriun en el móvil y en el Mac. Después, en el programa pulsa
+**«Cambiar de cámara ▸»** hasta ver la imagen del móvil; se recuerda para la próxima vez.
 
 <details><summary>Instalación manual (Linux o si el instalador falla)</summary>
 
