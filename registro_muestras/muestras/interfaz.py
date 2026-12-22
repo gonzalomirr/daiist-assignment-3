@@ -241,7 +241,16 @@ class App:
             if cam is not None:
                 threading.Thread(target=self._bucle_camara, args=(cam,), daemon=True).start()
         self.root.after(30, self._tick)
+        self.root.after(200, self._traer_al_frente)
         self.root.mainloop()
+
+    def _traer_al_frente(self) -> None:
+        """Al abrir desde Terminal (sobre todo en Mac), la ventana puede quedar detrás."""
+        self.root.deiconify()
+        self.root.lift()
+        self.root.attributes("-topmost", True)
+        self.root.focus_force()
+        self.root.after(800, lambda: self.root.attributes("-topmost", False))
 
     def _abrir_camara(self):
         c = self.cfg["camara"]
