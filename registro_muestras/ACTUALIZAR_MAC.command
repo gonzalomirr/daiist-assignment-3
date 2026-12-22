@@ -9,7 +9,7 @@ TMP="$(mktemp -d)"
 echo "Descargando la última versión…"
 curl -fsSL "$URL" | tar xz -C "$TMP"
 NUEVO="$(echo "$TMP"/*/registro_muestras)"
-rsync -a --exclude .env --exclude .venv --exclude datos --exclude modelos "$NUEVO"/ ./
+(cd "$NUEVO" && tar cf - --exclude ./.env --exclude ./.venv --exclude ./datos --exclude ./modelos .) | tar xf -
 chmod +x ./*.command
 rm -rf "$TMP"
 if [ -x .venv/bin/python ]; then
